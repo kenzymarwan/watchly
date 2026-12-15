@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function validProfile(data, uid) {
+      return data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt'])
+        && data.keys().hasAll(['uid', 'displayName', 'email'])
+        && data.uid == uid
+        && data.displayName is string && data.displayName.size() <= 60
+        && data.email is string && data.email.size() <= 254
+        && (!('photoUrl' in data) || data.photoUrl == null || data.photoUrl is string);
+    }
+
+    function validItem(data, movieId) {
+      return data.keys().hasOnly([
+          'movieId', 'title', 'posterPath', 'voteAverage',
+          'releaseDate', 'status', 'rating', 'addedAt'
+        ])
+        && data.keys().hasAll(['movieId', 'title', 'status', 'addedAt'])
+        && data.movieId is int && string(data.movieId) == movieId
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 300
+        && data.status in ['toWatch', 'watched']
+        && (!('posterPath' in data) || data.posterPath == null || data.posterPath is string)
+        && (!('releaseDate' in data) || data.releaseDate == null || data.releaseDate is string)
+        && (!('voteAverage' in data) || data.voteAverage is number)
+        && (!('rating' in data) || data.rating == null
+            || (data.rating is int && data.rating >= 1 && data.rating <= 5))
+        && data.addedAt is timestamp;
+    }
+
+    // users/{uid}: each user can only touch their own profile.
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && validProfile(request.resource.data, uid);
+      allow delete: if false;
+
+      // users/{uid}/watchlist/{movieId}: private watchlist entries.
+      match /watchlist/{movieId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validItem(request.resource.data, movieId);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // chats/{movieId}/messages/{id}: any signed-in user can read a movie room
+    // and post as themselves. Messages are immutable (no edit / delete).
+    match /chats/{movieId}/messages/{messageId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'text', 'movieTitle', 'createdAt'])
+        && request.resource.data.keys().hasAll(['uid', 'name', 'text', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 500
+        && (!('movieTitle' in request.resource.data) || request.resource.data.movieTitle is string)
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
